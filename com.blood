@@ -1,0 +1,126 @@
+/// What is needed of COM and of the Windows Runtime: objects are their address, and their methods
+/// are called by their place in the table that every object starts with.
+namespace winpdf
+
+@derive(Copy)
+@repr(C)
+struct Guid { a: u32, b: u16, c: u16, d: [u8; 8] }
+
+@derive(Copy)
+@repr(C)
+struct Size { w: f32, h: f32 }
+
+pub extern service WinPdfSys {
+    @target(os = "windows")
+    priv fn ro_initialize(kind: i32) -> i32 = "RoInitialize";
+    @target(os = "windows")
+    priv fn factory(class: u64, id: Guid, mut out: u64) -> i32 = "RoGetActivationFactory";
+    @target(os = "windows")
+    priv fn activate(class: u64, mut out: u64) -> i32 = "RoActivateInstance";
+    @target(os = "windows")
+    priv fn string_new(@ptr text: [u16], len: u32, mut out: u64) -> i32 = "WindowsCreateString";
+    @target(os = "windows")
+    priv fn string_drop(text: u64) -> i32 = "WindowsDeleteString";
+    @target(os = "windows")
+    priv fn random_access(stream: u64, options: i32, id: Guid, mut out: u64) -> i32 = "CreateRandomAccessStreamOverStream";
+    @target(os = "windows")
+    priv fn memory_stream(memory: u64, own: i32, mut out: u64) -> i32 = "CreateStreamOnHGlobal";
+    @target(os = "windows")
+    priv fn memory_of(stream: u64, mut out: u64) -> i32 = "GetHGlobalFromStream";
+    @target(os = "windows")
+    priv fn stream_of(@ptr data: [u8], len: u32) -> u64 = "SHCreateMemStream";
+    @target(os = "windows")
+    priv fn lock(memory: u64) -> u64 = "GlobalLock";
+    @target(os = "windows")
+    priv fn unlock(memory: u64) -> i32 = "GlobalUnlock";
+    @target(os = "windows")
+    priv fn len_of(memory: u64) -> u64 = "GlobalSize";
+    @target(os = "windows")
+    priv fn read_word(mut out: u64, from: u64, len: u64) = "RtlMoveMemory";
+    @target(os = "windows")
+    priv fn read_bytes(@ptr mut out: [u8], from: u64, len: u64) = "RtlMoveMemory";
+    @target(os = "windows")
+    @indirect
+    priv fn call(fp: u64, this: u64) -> i32;
+    @target(os = "windows")
+    @indirect
+    priv fn call_find(fp: u64, this: u64, id: Guid, mut out: u64) -> i32;
+    @target(os = "windows")
+    @indirect
+    priv fn call_get(fp: u64, this: u64, mut out: u64) -> i32;
+    @target(os = "windows")
+    @indirect
+    priv fn call_number(fp: u64, this: u64, mut out: i32) -> i32;
+    @target(os = "windows")
+    @indirect
+    priv fn call_size(fp: u64, this: u64, mut out: Size) -> i32;
+    @target(os = "windows")
+    @indirect
+    priv fn call_set(fp: u64, this: u64, value: u64) -> i32;
+    @target(os = "windows")
+    @indirect
+    priv fn call_guid(fp: u64, this: u64, value: Guid) -> i32;
+    @target(os = "windows")
+    @indirect
+    priv fn call_from(fp: u64, this: u64, a: u64, mut out: u64) -> i32;
+    @target(os = "windows")
+    @indirect
+    priv fn call_from2(fp: u64, this: u64, a: u64, b: u64, mut out: u64) -> i32;
+}
+
+const ASYNC_INFO: Guid = Guid { a: 0x00000036, b: 0, c: 0, d: [0xc0, 0, 0, 0, 0, 0, 0, 0x46] }
+const RANDOM_ACCESS_STREAM: Guid = Guid { a: 0x905a0fe1, b: 0xbc53, c: 0x11df, d: [0x8c, 0x49, 0x00, 0x1e, 0x4f, 0xc6, 0x86, 0xda] }
+const DOCUMENT_STATICS: Guid = Guid { a: 0x433a0b5f, b: 0xc007, c: 0x4788, d: [0x90, 0xf2, 0x08, 0x14, 0x3d, 0x92, 0x25, 0x99] }
+const RENDER_OPTIONS: Guid = Guid { a: 0x3c98056f, b: 0xb7cf, c: 0x4c29, d: [0x9a, 0x04, 0x52, 0xd9, 0x02, 0x67, 0xf4, 0x25] }
+/// The encoder of BMP, that takes no time to write nor to read.
+const BMP_ENCODER: Guid = Guid { a: 0x69be8bb4, b: 0xd66d, c: 0x47c8, d: [0x86, 0x5a, 0xed, 0x15, 0x89, 0x43, 0x37, 0x82] }
+
+/// A failure of Windows, with its number.
+struct Failed { code: i32 }
+
+/// Windows fails with a negative number.
+fn done(code: i32) fails { Failed } { if code < 0 { fail Failed { code } } }
+
+/// Where method `n` of an object is.
+fn method(this: u64, n: u64) -> u64 needs { WinPdfSys } {
+    let table: u64 = 0
+    if std.os.target() is .Windows { WinPdfSys.read_word(mut table, this, 8) }
+    let at: u64 = 0
+    if std.os.target() is .Windows { WinPdfSys.read_word(mut at, table + n * 8, 8) }
+    at
+}
+
+/// Lets go of an object, and forgets it.
+fn drop(mut this: u64) needs { WinPdfSys } {
+    if this == 0 { return () }
+    if std.os.target() is .Windows { let _ = WinPdfSys.call(method(this, 2), this) }
+    this = 0
+}
+
+fn find(this: u64, id: Guid) -> u64 needs { WinPdfSys } fails { Failed } {
+    let out: u64 = 0
+    if std.os.target() is .Windows { done(WinPdfSys.call_find(method(this, 0), this, id, mut out))? }
+    out
+}
+
+/// The text that the Windows Runtime uses. It has to be given back with `string_drop`.
+fn string(text: str) -> u64 needs { WinPdfSys } fails { Failed } {
+    let units = std.sys.utf8_to_utf16_nul(text)
+    let out: u64 = 0
+    if std.os.target() is .Windows { done(WinPdfSys.string_new(units.view_of(), (units.len() - 1).to_u32(), mut out))? }
+    out
+}
+
+/// How a work in the background is: `None` while it goes on.
+fn ended(work: u64) -> Option<i32> needs { WinPdfSys } {
+    let how: i32 = 0
+    let code: i32 = 0
+    if std.os.target() is .Windows {
+        let info = find(work, ASYNC_INFO) catch { e => return .Some(e.code) }
+        let _ = WinPdfSys.call_number(method(info, 7), info, mut how)
+        if how > 1 { let _ = WinPdfSys.call_number(method(info, 8), info, mut code) }
+        drop(mut info)
+    }
+    // Started, completed, cancelled and failed.
+    match how { 0 => .None, 1 => .Some(0), 2 => .Some(-2147023673), _ => .Some(if code < 0 { code } else { -2147467259 }) }
+}

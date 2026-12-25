@@ -1,0 +1,119 @@
+namespace winpdf
+
+extern service TestSys {
+    @target(os = "windows")
+    fn sleep(ms: u32) = "Sleep";
+}
+
+/// Waits until something happens, ten seconds at most.
+fn wait(mut d: Document) -> Option<Event> needs { WinPdfSys, TestSys } {
+    for _ in 0..2000 {
+        if d.poll() is .Some(e) { return .Some(e) }
+        if std.os.target() is .Windows { TestSys.sleep(5) }
+    }
+    .None
+}
+
+fn read(name: str) -> Vec<u8> needs { std.sys.Fs } { try { std.sys.Fs.read("fixtures/$name")? } catch { _ => Vec.new() } }
+
+fn color(p: Drawn, x: u64, y: u64) -> (u8, u8, u8) {
+    let at = (y * p.w + x) * 4
+    (p.pixels[at], p.pixels[at + 1], p.pixels[at + 2])
+}
+
+test "a document is opened and its pages are drawn" {
+    provide { std.Unsafe } {
+        provide { WinPdfSys, TestSys, std.sys.Host } {
+            let bytes = read("two.pdf")
+            let d = open(bytes.view_of(), "")
+            if !(std.os.target() is .Windows) {
+                assert d.state == .Failed { why: .NoEngine } && !is_available() && !d.is_busy()
+                return ()
+            }
+            assert is_available() && d.is_busy()
+            assert wait(mut d) == .Some(.Opened)
+            assert d.state == .Ready && d.pages.len() == 2
+            // 300 points of 1/72 of an inch are 400 of 1/96.
+            assert d.pages[0] == PageSize { w: 400.0, h: 200.0 } && d.pages[1] == PageSize { w: 200.0, h: 400.0 }
+            assert d.draw(0, 600)
+            assert wait(mut d) == .Some(.Drawn { page: 0 })
+            let .Some(one) = d.take() else { assert false }
+            assert one.w == 600 && one.h == 300 && one.pixels.len() == 720000
+            assert color(one, 100, 50) == (255, 0, 0) && color(one, 400, 250) == (0, 0, 255) && color(one, 400, 50) == (255, 255, 255)
+            assert d.take().is_none() && !d.is_busy()
+            // The one that is asked for later is the one that is given.
+            assert d.draw(0, 2000) && d.draw(1, 100)
+            assert wait(mut d) == .Some(.Drawn { page: 1 })
+            let .Some(two) = d.take() else { assert false }
+            assert two.page == 1 && two.w == 100 && two.h == 200 && color(two, 50, 100) == (0, 255, 0)
+            assert !d.draw(2, 100) && !d.draw(0, 0)
+            d.close()
+        }
+    }
+}
+
+test "a document with a password" {
+    provide { std.Unsafe } {
+        provide { WinPdfSys, TestSys, std.sys.Host } {
+            if !(std.os.target() is .Windows) { return () }
+            let bytes = read("locked.pdf")
+            for word in ["", "other"] {
+                let d = open(bytes.view_of(), word)
+                assert wait(mut d) == .Some(.Opened)
+                assert d.state == .Failed { why: .Password }
+                d.close()
+            }
+            let d = open(bytes.view_of(), "secret")
+            assert wait(mut d) == .Some(.Opened)
+            assert d.state == .Ready && d.pages.len() == 2
+            d.close()
+        }
+    }
+}
+
+test "many times over, nothing is left behind or breaks" {
+    provide { std.Unsafe } {
+        provide { WinPdfSys, TestSys, std.sys.Host } {
+            if !(std.os.target() is .Windows) { return () }
+            let bytes = read("two.pdf")
+            for i in 0..40 {
+                let d = open(bytes.view_of(), "")
+                if i % 4 != 0 {
+                    assert wait(mut d) == .Some(.Opened)
+                    assert d.draw(i % 2, 300)
+                    if i % 4 != 1 { assert wait(mut d) is .Some(.Drawn { .. }) }
+                }
+                d.close()
+            }
+        }
+    }
+}
+
+test "what is not a PDF" {
+    provide { std.Unsafe } {
+        provide { WinPdfSys, TestSys } {
+            let none = open(b"", "")
+            assert none.state == .Failed { why: .Damaged } && none.poll().is_none()
+            if !(std.os.target() is .Windows) { return () }
+            let d = open(b"this is only a text, whatever its name says", "")
+            assert wait(mut d) == .Some(.Opened)
+            assert d.state == .Failed { why: .Damaged } && !d.draw(0, 100)
+            d.close()
+        }
+    }
+}
+
+test "a bitmap of either direction" {
+    let head = b"BM\x00\x00\x00\x00\x00\x00\x00\x00\x36\x00\x00\x00\x28\x00\x00\x00\x01\x00\x00\x00\x02\x00\x00\x00\x01\x00\x20\x00"
+    let data: Vec<u8> = []
+    data.push_bytes(head)
+    while data.len() < 54 { data.push(0) }
+    data.push_bytes(b"\x01\x02\x03\x00\x0a\x0b\x0c\x00")
+    let .Some(up) = bitmap(data.view_of(), 7) else { assert false }
+    assert up.page == 7 && up.pixels == [12, 11, 10, 255, 3, 2, 1, 255]
+    data[22] = 0xfe
+    for i in 23..26 { data[i] = 0xff }
+    let .Some(down) = bitmap(data.view_of(), 0) else { assert false }
+    assert down.pixels == [3, 2, 1, 255, 12, 11, 10, 255]
+    assert bitmap(data.view_of()[0..60], 0).is_none() && bitmap(b"", 0).is_none()
+}

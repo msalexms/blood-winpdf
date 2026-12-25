@@ -1,0 +1,15 @@
+/// The pages of a PDF as pictures, in Blood, drawn by the engine that Windows has.
+Package {
+    name: "winpdf"
+    version: "0.1.0"
+    src: "."
+    ffi: Ffi {
+        symbols: [
+            "RoInitialize", "RoGetActivationFactory", "RoActivateInstance", "WindowsCreateString", "WindowsDeleteString",
+            "CreateRandomAccessStreamOverStream", "CreateStreamOnHGlobal", "GetHGlobalFromStream", "SHCreateMemStream",
+            "Sleep", "GlobalLock", "GlobalUnlock", "GlobalSize", "RtlMoveMemory",
+            "@indirect",
+        ]
+        windows: Link { libs: ["runtimeobject", "shcore", "shlwapi", "ole32", "kernel32"] }
+    }
+}

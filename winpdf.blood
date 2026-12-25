@@ -1,0 +1,283 @@
+/// Draws the pages of PDF documents with `Windows.Data.Pdf`, the engine that Windows brings, without
+/// stopping the program: the work goes on by itself, and `poll` tells what is ready.
+namespace winpdf
+
+@derive(Copy, Eq, Show)
+pub enum Problem {
+    /// This system has no engine for PDF: it is not Windows, or it is an old one.
+    NoEngine
+    /// It is not a PDF, or it is damaged.
+    Damaged
+    /// It needs a password, or another one.
+    Password
+    /// Another failure of Windows, with its number.
+    System { code: i32 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum State {
+    Loading
+    /// `pages` can be asked for.
+    Ready
+    Failed { why: Problem }
+}
+
+/// The size of a page as it is printed, in points of 1/96 of an inch.
+@derive(Copy, Eq, Show)
+pub struct PageSize { pub w: f32, pub h: f32 }
+
+/// A page already drawn. `pixels` has four bytes for each point, by rows: red, green, blue and 255.
+pub struct Drawn {
+    pub page: u64
+    pub w: u64
+    pub h: u64
+    pub pixels: Vec<u8>
+}
+
+@derive(Eq, Show)
+pub enum Event {
+    /// The document is `Ready`, or it failed.
+    Opened
+    /// Page `page` was drawn: `take` gives it.
+    Drawn { page: u64 }
+    /// Page `page` can't be drawn.
+    Missed { page: u64, why: Problem }
+}
+
+/// An open document. It has to be closed with `close`.
+pub struct Document {
+    pub state: State = .Loading
+    pub pages: Vec<PageSize> = []
+    work: u64 = 0
+    object: u64 = 0
+    /// The page that is being drawn, with where it goes.
+    page: u64 = 0
+    page_object: u64 = 0
+    target: u64 = 0
+    memory: u64 = 0
+    ready: Option<Drawn> = .None
+}
+
+/// The pages that are measured each time that it is asked.
+const MEASURED: u64 = 200
+
+const E_ACCESSDENIED: i32 = -2147024891
+const WRONG_PASSWORD: i32 = -2147023573
+
+fn problem(code: i32) -> Problem {
+    match code {
+        // The class is not registered.
+        -2147221164 => .NoEngine
+        WRONG_PASSWORD | E_ACCESSDENIED => .Password
+        // The engine has one of its own (0x80048014); the others are the generic failure and "the data
+        // is invalid".
+        -2147188716 | -2147467259 | -2147024883 => .Damaged
+        _ => .System { code }
+    }
+}
+
+/// Whether this system can draw PDF documents.
+pub fn is_available() -> bool needs { WinPdfSys } {
+    let got = statics() catch { _ => return false }
+    let there = got != 0
+    drop(mut got)
+    there
+}
+
+fn statics() -> u64 needs { WinPdfSys } fails { Failed } {
+    let out: u64 = 0
+    if std.os.target() is .Windows {
+        // It fails when the thread was already prepared in another way, that is also good.
+        let _ = WinPdfSys.ro_initialize(1)
+        let name = string("Windows.Data.Pdf.PdfDocument")?
+        let code = WinPdfSys.factory(name, DOCUMENT_STATICS, mut out)
+        let _ = WinPdfSys.string_drop(name)
+        done(code)?
+    }
+    out
+}
+
+/// Starts to read `data`, that can be let go of. `password` is empty for most documents.
+pub fn open(data: [u8], password: str) -> Document needs { WinPdfSys } {
+    if data.len == 0 || data.len > 0xffffffff { return Document { state: .Failed { why: .Damaged } } }
+    if !(std.os.target() is .Windows) { return Document { state: .Failed { why: .NoEngine } } }
+    let work = start(data, password) catch { e => return Document { state: .Failed { why: problem(e.code) } } }
+    Document { work }
+}
+
+fn start(data: [u8], password: str) -> u64 needs { WinPdfSys } fails { Failed } {
+    let out: u64 = 0
+    if std.os.target() is .Windows {
+        let pdf = statics()?
+        defer drop(mut pdf)
+        let memory = WinPdfSys.stream_of(data, data.len.to_u32())
+        if memory == 0 { fail Failed { code: -2147024882 } }
+        defer drop(mut memory)
+        let stream: u64 = 0
+        done(WinPdfSys.random_access(memory, 0, RANDOM_ACCESS_STREAM, mut stream))?
+        defer drop(mut stream)
+        if password.is_empty() { done(WinPdfSys.call_from(method(pdf, 8), pdf, stream, mut out))? } else {
+            let word = string(password)?
+            let code = WinPdfSys.call_from2(method(pdf, 9), pdf, stream, word, mut out)
+            let _ = WinPdfSys.string_drop(word)
+            done(code)?
+        }
+    }
+    out
+}
+
+/// Whether there is work going on, and `poll` has to be called again soon.
+pub fn Document.is_busy(d: Document) -> bool { d.state is .Loading || d.work != 0 }
+
+/// What happened since the last time. It never waits.
+pub fn Document.poll(mut d: Document) -> Option<Event> needs { WinPdfSys } {
+    if d.state is .Failed { .. } { return .None }
+    if d.object != 0 && d.state is .Loading { return d.measure() }
+    if d.work == 0 { return .None }
+    let code = ended(d.work)?
+    if d.state is .Loading {
+        if code >= 0 && std.os.target() is .Windows { code = WinPdfSys.call_get(method(d.work, 8), d.work, mut d.object) }
+        drop(mut d.work)
+        if code >= 0 && d.object != 0 { return d.measure() }
+        d.state = .Failed { why: problem(code) }
+        return .Some(.Opened)
+    }
+    let got: Option<Drawn> = if code < 0 { Option.None } else { picture(d.memory, d.page) }
+    let page = d.page
+    d.stop()
+    if got.is_none() { return .Some(.Missed { page, why: problem(if code < 0 { code } else { -2147467259 }) }) }
+    d.ready = move got
+    .Some(.Drawn { page })
+}
+
+/// The sizes of some more pages.
+fn Document.measure(mut d: Document) -> Option<Event> needs { WinPdfSys } {
+    if std.os.target() is .Windows {
+        let count: i32 = 0
+        let _ = WinPdfSys.call_number(method(d.object, 7), d.object, mut count)
+        for _ in 0..MEASURED {
+            if d.pages.len() >= count.to_u64() { break }
+            let page: u64 = 0
+            let size = Size { w: 0.0, h: 0.0 }
+            if WinPdfSys.call_from(method(d.object, 6), d.object, d.pages.len(), mut page) >= 0 && page != 0 {
+                let _ = WinPdfSys.call_size(method(page, 10), page, mut size)
+                drop(mut page)
+            }
+            // What has no size gets that of a letter.
+            let good = size.w > 0.0 && size.h > 0.0 && size.w < 1.0e7 && size.h < 1.0e7
+            d.pages.push(if good { PageSize { w: size.w, h: size.h } } else { PageSize { w: 816.0, h: 1056.0 } })
+        }
+        if d.pages.len() < count.to_u64() { return .None }
+    }
+    d.state = .Ready
+    .Some(.Opened)
+}
+
+/// Starts to draw page `page` with `width` points across. What was being drawn is left. False when it
+/// can't be done.
+pub fn Document.draw(mut d: Document, page: u64, width: u32) -> bool needs { WinPdfSys } {
+    if !(d.state is .Ready) || page >= d.pages.len() || width == 0 { return false }
+    d.stop()
+    let good = true
+    d.begin(page, width) catch { _ => good = false }
+    if !good { d.stop() }
+    good
+}
+
+fn Document.begin(mut d: Document, page: u64, width: u32) needs { WinPdfSys } fails { Failed } {
+    if std.os.target() is .Windows {
+        d.page = page
+        done(WinPdfSys.call_from(method(d.object, 6), d.object, page, mut d.page_object))?
+        let name = string("Windows.Data.Pdf.PdfPageRenderOptions")?
+        let made: u64 = 0
+        let code = WinPdfSys.activate(name, mut made)
+        let _ = WinPdfSys.string_drop(name)
+        done(code)?
+        defer drop(mut made)
+        let options = find(made, RENDER_OPTIONS)?
+        defer drop(mut options)
+        done(WinPdfSys.call_set(method(options, 9), options, width.to_u64()))?
+        // The colours of the page, also with high contrast.
+        let _ = WinPdfSys.call_set(method(options, 15), options, 1)
+        done(WinPdfSys.call_guid(method(options, 17), options, BMP_ENCODER))?
+        done(WinPdfSys.memory_stream(0, 1, mut d.memory))?
+        done(WinPdfSys.random_access(d.memory, 0, RANDOM_ACCESS_STREAM, mut d.target))?
+        done(WinPdfSys.call_from2(method(d.page_object, 7), d.page_object, d.target, options, mut d.work))?
+    }
+}
+
+/// Leaves what is being drawn.
+pub fn Document.stop(mut d: Document) needs { WinPdfSys } {
+    if std.os.target() is .Windows {
+        if d.work != 0 && ended(d.work).is_none() {
+            let info = find(d.work, ASYNC_INFO) catch { _ => 0u64 }
+            if info != 0 { let _ = WinPdfSys.call(method(info, 9), info) }
+            drop(mut info)
+        }
+    }
+    drop(mut d.work)
+    drop(mut d.target)
+    drop(mut d.memory)
+    drop(mut d.page_object)
+}
+
+/// The page that was drawn, once.
+pub fn Document.take(mut d: Document) -> Option<Drawn> { std.mem.replace(mut d.ready, Option.None) }
+
+/// Lets go of everything. The document is not to be used again.
+pub fn Document.close(mut d: Document) needs { WinPdfSys } {
+    d.stop()
+    drop(mut d.object)
+    d.ready = .None
+    d.pages = []
+    d.state = .Failed { why: .Damaged }
+}
+
+/// The picture that was written in the memory of a stream.
+fn picture(stream: u64, page: u64) -> Option<Drawn> needs { WinPdfSys } {
+    let data: Vec<u8> = []
+    if std.os.target() is .Windows {
+        let memory: u64 = 0
+        if WinPdfSys.memory_of(stream, mut memory) < 0 { return .None }
+        let len = WinPdfSys.len_of(memory)
+        let at = WinPdfSys.lock(memory)
+        if at == 0 { return .None }
+        data = Vec.filled(len, 0u8)
+        WinPdfSys.read_bytes(mut data.slice_mut(0, len), at, len)
+        let _ = WinPdfSys.unlock(memory)
+    }
+    bitmap(data.view_of(), page)
+}
+
+fn low(data: [u8], at: u64, n: u64) -> u64 {
+    if at + n > data.len { return 0 }
+    let out: u64 = 0
+    for k in 0..n { out = out << 8 | data[at + n - 1 - k].to_u64() }
+    out
+}
+
+/// A BMP of 24 or 32 bits, that is what the encoder writes.
+fn bitmap(data: [u8], page: u64) -> Option<Drawn> {
+    if data.len < 54 || data[0] != 'B' || data[1] != 'M' { return .None }
+    let from = low(data, 10, 4)
+    let w = low(data, 18, 4)
+    let rows = low(data, 22, 4)
+    let step = low(data, 28, 2) / 8
+    let down = rows >= 0x80000000
+    let h = if down { 0x100000000 - rows } else { rows }
+    if w == 0 || h == 0 || w > 32768 || h > 32768 || (step != 3 && step != 4) { return .None }
+    let line = (w * step + 3) / 4 * 4
+    if from > data.len || line * h > data.len - from { return .None }
+    let pixels: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for y in 0..h {
+        let row = from + (if down { y } else { h - 1 - y }) * line
+        for x in 0..w {
+            let at = row + x * step
+            pixels.push(data[at + 2])
+            pixels.push(data[at + 1])
+            pixels.push(data[at])
+            pixels.push(255)
+        }
+    }
+    .Some(Drawn { page, w, h, pixels: move pixels })
+}
