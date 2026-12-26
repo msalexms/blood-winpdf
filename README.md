@@ -2,7 +2,7 @@
 
 # blood-winpdf
 
-[![CI](https://github.com/msalexms/blood-winpdf/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/msalexms/blood-winpdf/actions/workflows/test.yml) [![Release](https://img.shields.io/github/v/release/msalexms/blood-winpdf?color=d3202f)](https://github.com/msalexms/blood-winpdf/releases) ![Blood 0.0.19](https://img.shields.io/badge/Blood-0.0.19-d3202f) ![Platforms](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-grey) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-grey)](LICENSE)
+[![CI](https://github.com/msalexms/blood-winpdf/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/msalexms/blood-winpdf/actions/workflows/test.yml) [![Release](https://img.shields.io/github/v/release/msalexms/blood-winpdf?color=d3202f)](https://github.com/msalexms/blood-winpdf/releases) ![Blood 0.0.23](https://img.shields.io/badge/Blood-0.0.23-d3202f) ![Platforms](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-grey) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-grey)](LICENSE)
 
 **The pages of a PDF as pictures, for Blood programs, drawn by the engine that Windows already has.**
 
@@ -18,7 +18,7 @@ Windows 10 and 11 bring a PDF engine, `Windows.Data.Pdf`, the one that Edge used
 
 ## Install
 
-Requires Blood 0.0.19. Blood is pre-alpha, so expect this library to change with it.
+Requires Blood 0.0.23. With Blood 0.0.19, use [`v0.1.0`](https://github.com/msalexms/blood-winpdf/tree/v0.1.0). Blood is pre-alpha, so expect this library to change with it.
 
 In your `package.blood`:
 
@@ -26,7 +26,7 @@ In your `package.blood`:
 deps: [
     Dep {
         name: "winpdf",
-        source: .Git { url: "https://github.com/msalexms/blood-winpdf", tag: "v0.1.0" },
+        source: .Git { url: "https://github.com/msalexms/blood-winpdf", tag: "v0.1.1" },
         allow_ffi: true,
     },
 ]
