@@ -20,20 +20,28 @@ Windows 10 and 11 bring a PDF engine, `Windows.Data.Pdf`, the one that Edge used
 
 Requires Blood 0.0.26. With Blood 0.0.23, use [`v0.1.1`](https://github.com/msalexms/blood-winpdf/tree/v0.1.1); with Blood 0.0.19, [`v0.1.0`](https://github.com/msalexms/blood-winpdf/tree/v0.1.0). Blood is pre-alpha, so expect this library to change with it.
 
-In your `package.blood`:
+The engine is made of COM objects, whose methods are called through pointers. Blood only lets the packages of your own workspace do that, so it refuses this one as a `.Git` dependency, in all its versions: have a copy of it beside your program.
+
+```sh
+git clone --branch v0.1.2 https://github.com/msalexms/blood-winpdf winpdf
+```
+
+A `workspace.blood` in the folder where both are says so, here with the program in `app`:
+
+```blood
+Workspace { members: ["app", "winpdf"] }
+```
+
+And in the `package.blood` of the program:
 
 ```blood
 deps: [
-    Dep {
-        name: "winpdf",
-        source: .Git { url: "https://github.com/msalexms/blood-winpdf", tag: "v0.1.2" },
-        allow_ffi: true,
-    },
+    Dep { name: "winpdf", allow_ffi: true }
 ]
 ffi: Ffi {}
 ```
 
-Then `blood pkg lock`. The engine is made of COM objects, whose methods are called through pointers, so Blood asks `main` to provide `winpdf.WinPdfSys` inside of `std.Unsafe`:
+`main` has to provide `winpdf.WinPdfSys` inside of `std.Unsafe`:
 
 ```blood
 provide { std.Unsafe } {
